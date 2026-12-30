@@ -1,0 +1,30 @@
+# Everything is kept at its newest version. What still passes CI merges by itself, see
+# workflows/dependabot.yml.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      # They belong together, and a new version of either means a new version of this crate.
+      uefi:
+        patterns: ["uefi", "uefi-raw", "uefi-macros"]
+      others:
+        patterns: ["*"]
+        exclude-patterns: ["uefi", "uefi-raw", "uefi-macros"]
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      actions:
+        patterns: ["*"]

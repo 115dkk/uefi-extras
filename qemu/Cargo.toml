@@ -1,0 +1,21 @@
+[package]
+name = "uefi-extras-qemu"
+version = "0.0.0"
+description = "Runs uefi-extras inside a real firmware in QEMU. Started by `cargo xtask qemu`."
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "uefi-extras-qemu"
+path = "src/main.rs"
+
+[[bin]]
+name = "uefi-extras-qemu-driver"
+path = "src/driver.rs"
+
+[target.'cfg(target_os = "uefi")'.dependencies]
+uefi = { workspace = true, features = ["panic_handler"] }
+uefi-extras = { path = ".." }
+uefi-raw.workspace = true

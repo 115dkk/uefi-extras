@@ -1,0 +1,98 @@
+name: Release
+
+# Publishing a version is pushing its tag. crates.io trusts this file in this repository, in the
+# environment `release`, which accepts only tags. No registry token is stored anywhere.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Compare tag, manifest and changelog
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require the tagged commit to be on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: Require the version of the tag
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "uefi-extras") | .version')
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::the manifest has version $version"; exit 1; }
+          grep -q "^## $version " CHANGELOG.md || { echo "::error::the changelog lacks $version"; exit 1; }
+
+  ci:
+    name: CI
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish to crates.io
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://crates.io/crates/uefi-extras
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # No cache here: nothing that another workflow could have written takes part in a release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for the version on crates.io
+        id: published
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          index=$(curl --silent --show-error --location --write-out '\n%{http_code}' https://index.crates.io/ue/fi/uefi-extras)
+          case "${index##*$'\n'}" in
+            200) ;;
+            404) index= ;;
+            *) echo "::error::the index did not answer"; exit 1 ;;
+          esac
+          if printf '%s\n' "${index%$'\n'*}" | jq --exit-status --slurp --arg version "$version" 'any(.[]; .vers == $version)' >/dev/null; then
+            echo "::notice::version $version is already published"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build the package before asking for a token
+        if: steps.published.outputs.found != 'true'
+        run: cargo package --package uefi-extras --locked
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        if: steps.published.outputs.found != 'true'
+        id: auth
+      - name: Publish
+        if: steps.published.outputs.found != 'true'
+        run: cargo publish --package uefi-extras --locked --no-verify
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  release:
+    name: Create the GitHub release
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish the changelog entry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v heading="## $version " 'index($0, "## ") == 1 { found = index($0, heading) == 1; next } found' CHANGELOG.md > notes.md
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --title "$version" --notes-file notes.md

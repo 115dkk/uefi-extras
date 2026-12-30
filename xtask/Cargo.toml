@@ -1,0 +1,12 @@
+[package]
+name = "xtask"
+version = "0.0.0"
+description = "Development tasks of uefi-extras."
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["encoder", "optimization", "std"] }
+ovmf-prebuilt = "0.2.10"

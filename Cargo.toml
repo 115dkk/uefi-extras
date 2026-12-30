@@ -1,0 +1,48 @@
+[workspace]
+members = ["qemu", "xtask"]
+default-members = ["."]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/115dkk/uefi-extras"
+rust-version = "1.95"
+
+[workspace.dependencies]
+uefi = "0.42.0"
+uefi-raw = "0.18.0"
+
+[package]
+name = "uefi-extras"
+version = "0.1.0"
+description = "What the `uefi` crate leaves raw: owned pool containers without a global allocator, reentrancy-safe statics, closure events, PCI I/O, GCD, the S3 boot script and protocol hooks."
+readme = "README.md"
+keywords = ["uefi", "efi", "firmware", "pci", "driver"]
+categories = ["embedded", "no-std", "hardware-support", "memory-management"]
+include = ["/src", "/README.md", "/CHANGELOG.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bitflags = "2.6"
+uefi.workspace = true
+uefi-raw.workspace = true
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+missing_safety_doc = "deny"
+multiple_unsafe_ops_per_block = "warn"
+undocumented_unsafe_blocks = "deny"
+
+[profile.dev.package.uefi-extras-qemu]
+opt-level = 1
+
+[profile.release]
+lto = true

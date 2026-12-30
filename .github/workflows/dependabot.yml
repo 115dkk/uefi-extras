@@ -1,0 +1,25 @@
+name: Dependabot
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  merge:
+    name: Merge when CI passes
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == '115dkk/uefi-extras'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        id: metadata
+      # A new version of uefi changes the public types, so a person decides about the release.
+      - if: steps.metadata.outputs.dependency-group != 'uefi'
+        run: gh pr merge --auto --squash "$PULL_REQUEST"
+        env:
+          PULL_REQUEST: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ github.token }}
