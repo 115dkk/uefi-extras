@@ -12,7 +12,8 @@ First release, for `uefi` 0.42.
 - `tpl`: the current task priority level, and `with_raised`.
 - `sync`: `ExclusiveCell`, `TplCell` and `BspOnly`, for state in a `static` that callbacks reach.
 - `event`: `NotifyEvent`, an event with a closure, and `ProtocolWatch`.
-- `controller`: `open_shared`, who has a protocol open, and `DetachedController`.
+- `controller`: `open_shared`, which disturbs no driver, who has a protocol open, and
+  `DetachedController`.
 - `hook`: `ProtocolHook`, one replaced function in every instance of a protocol.
 - `pci`: `PciIo` with BAR access, attributes and DMA, and the `ConfigSpace` trait with headers,
   capabilities, BARs, bridge windows and the Resizable BAR capability.

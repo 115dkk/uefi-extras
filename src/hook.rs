@@ -171,8 +171,8 @@ impl<P, F: Copy> ProtocolHook<P, F> {
 
     /// The function that `interface` had before, to be called from the replacement.
     pub fn original(&self, interface: *const P) -> Option<F> {
-        // SAFETY: a table stays valid until uninstall, whose caller guarantees that no
-        // replacement runs.
+        // SAFETY: a table stays valid until uninstall, whose caller guarantees that this function
+        // does not run meanwhile.
         let table = unsafe { self.table.load(Ordering::Acquire).as_ref() }?;
         let instance = table
             .instances
@@ -186,7 +186,8 @@ impl<P, F: Copy> ProtocolHook<P, F> {
     ///
     /// # Safety
     ///
-    /// No call of the replacement may be running, not even further up the call stack.
+    /// No call of the replacement or of [`original`](Self::original) may be running, not even
+    /// further up the call stack or in code that a callback interrupted.
     ///
     /// # Errors
     ///

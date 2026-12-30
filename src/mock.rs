@@ -181,6 +181,7 @@ fn tables() -> &'static Tables {
             signal_event = signal_event,
             close_event = close_event,
             handle_protocol = handle_protocol,
+            open_protocol = open_protocol,
             register_protocol_notify = register_protocol_notify,
             locate_handle = locate_handle,
             locate_handle_buffer = locate_handle_buffer,
@@ -231,6 +232,14 @@ pub(crate) fn boot() -> Firmware {
     Firmware { _running: running }
 }
 
+/// # Safety
+///
+/// The caller must hold the [`Firmware`].
+pub(crate) unsafe fn end_boot_services() {
+    // SAFETY: the lock keeps every other test from using the table.
+    unsafe { (*tables().system).boot_services = ptr::null_mut() };
+}
+
 fn to_handle(id: usize) -> Handle {
     let pointer = NonNull::new(ptr::without_provenance_mut(id)).unwrap();
     // SAFETY: the mock never dereferences a handle.
@@ -260,8 +269,8 @@ impl Firmware {
     }
 
     pub(crate) fn exit_boot_services(&self) {
-        // SAFETY: the lock keeps every other test from using the table.
-        unsafe { (*tables().system).boot_services = ptr::null_mut() };
+        // SAFETY: self is the lock.
+        unsafe { end_boot_services() };
     }
 
     pub(crate) fn install(&self, protocol: FakeProtocol) -> Handle {
@@ -364,7 +373,7 @@ pub(crate) type FakeFunction =
 #[repr(C)]
 #[unsafe_protocol("d2a4c1de-52a5-4f0e-8c39-7d2f5a1b9e60")]
 pub(crate) struct FakeProtocol {
-    addend: u32,
+    pub(crate) addend: u32,
     pub(crate) function: FakeFunction,
 }
 
@@ -549,6 +558,20 @@ unsafe extern "efiapi" fn handle_protocol(
     // SAFETY: the caller passes a live output.
     unsafe { out.write(pointer) };
     Status::SUCCESS
+}
+
+unsafe extern "efiapi" fn open_protocol(
+    handle: *mut c_void,
+    guid: *const Guid,
+    out: *mut *mut c_void,
+    agent: *mut c_void,
+    _controller: *mut c_void,
+    attributes: u32,
+) -> Status {
+    assert!(!agent.is_null());
+    assert_eq!(attributes, 2, "only GET_PROTOCOL is mocked");
+    // SAFETY: the arguments are the caller's.
+    unsafe { handle_protocol(handle, guid, out) }
 }
 
 unsafe extern "efiapi" fn register_protocol_notify(

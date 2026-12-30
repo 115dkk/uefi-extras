@@ -13,7 +13,7 @@ use uefi::Result;
 use uefi::boot::{AllocateType, MemoryType};
 use uefi_extras::host_bridge::Controller;
 use uefi_extras::pages::Pages;
-use uefi_extras::pci::{ConfigSpace, PciAddress, RootBridgeConfig};
+use uefi_extras::pci::ConfigSpace;
 use uefi_extras::s3::{RecordedConfig, S3SaveState};
 
 const EDU: u32 = 0x11e8_1234;
@@ -101,10 +101,8 @@ fn offset(label: *const u8) -> usize {
 /// Records the script when the controller is the educational device, and returns the address of the
 /// waking code.
 pub fn record_for(controller: &Controller) -> Result<Option<u64>> {
-    let mut root = controller.open_root_bridge()?;
-    let address = PciAddress::from_root_bridge(0, controller.address).expect("a PCI function");
-    let root = RootBridgeConfig::new(&mut root);
-    let config = root.function(address);
+    let config = controller.config()?;
+    let address = config.address();
     if config.read_u32(0)? != EDU {
         return Ok(None);
     }
@@ -129,7 +127,10 @@ pub fn record_for(controller: &Controller) -> Result<Option<u64>> {
     script.stall(Duration::from_micros(5))?;
     // The script itself speaks through the serial port.
     script.io_write_fifo(COM1, b"QEMU-S3: ")?;
-    script.io_write_fifo(COM1, b"script\r\n")?;
+    script.io_write_fifo(COM1, b"script ")?;
+    // More than one entry can hold.
+    script.io_write_fifo(COM1, &[b'='; 300])?;
+    script.io_write_fifo(COM1, b"\r\n")?;
     // The line status register shows an empty transmitter, so this does not wait.
     script.io_poll(COM1 + 5, 0x20_u8, 0x20, Duration::from_millis(100))?;
     // The scratch register of the serial port.
@@ -149,7 +150,10 @@ pub fn record_for(controller: &Controller) -> Result<Option<u64>> {
     script.memory_poll(memory, b'P', 0xff, Duration::from_millis(1))?;
 
     let pass = u32::from_le_bytes(*b"PASS");
-    script.pci_write(address, SCRATCH, b"PASS")?;
+    // From 0x78 on, so that an entry ends at 0x80 and the last value lands in the first register.
+    let mut values = [0; 19];
+    values[18] = pass;
+    script.pci_write(address, SCRATCH - 18 * 4, &values)?;
     let recorded = RecordedConfig::new(config, address, &script);
     recorded.write_u32(SCRATCH + 4, pass)?;
     assert_eq!(config.read_u32(SCRATCH + 4)?, pass);

@@ -52,6 +52,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The first version was published by hand, for crates.io trusts a workflow only with a crate
+      # that exists. For the same reason a tag can be pushed, or a run repeated, after publishing.
       - name: Look for the version on crates.io
         id: published
         run: |

@@ -11,8 +11,8 @@ use uefi::{Result, Status};
 
 /// A level at which notification functions run, and to which it is useful to raise.
 ///
-/// `CreateEvent` accepts no other level for a notification, so [`Notify`](Self::Notify) excludes
-/// every event callback.
+/// EDK II lets `CreateEvent` use no other level for a notification, so [`Notify`](Self::Notify)
+/// excludes every callback but those of the firmware core itself.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum NotifyTpl {
     /// `TPL_CALLBACK`, where most notification functions run.

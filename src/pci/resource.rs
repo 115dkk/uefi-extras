@@ -13,6 +13,7 @@ use uefi::{Result, Status};
 use crate::pool::PoolVec;
 
 /// What a descriptor describes.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum ResourceKind {
     /// Memory addresses.

@@ -25,7 +25,8 @@ use crate::pool::PoolVec;
 /// `EFI_PCI_IO_PROTOCOL`: one PCI function, as its driver sees it.
 ///
 /// Open it with [`uefi::boot::open_protocol_exclusive`] to take the device from its driver, or with
-/// [`open_shared`](crate::controller::open_shared) to look without disturbing it.
+/// [`open_shared`](crate::controller::open_shared) to look without disturbing it. Every function
+/// returns `UNSUPPORTED` after `ExitBootServices`, besides the errors it names.
 ///
 /// ```no_run
 /// use uefi::boot;
@@ -89,11 +90,13 @@ impl PciIo {
         self.0.get()
     }
 
-    /// A copy of one function pointer of the protocol.
-    fn call<F>(&self, select: impl FnOnce(&PciIoProtocol) -> F) -> F {
+    /// A copy of one member of the protocol, or `UNSUPPORTED` after `ExitBootServices`, when the
+    /// protocol is gone.
+    fn get<F>(&self, select: impl FnOnce(&PciIoProtocol) -> F) -> Result<F> {
+        crate::require_boot_services()?;
         // SAFETY: the interface is valid while self is borrowed, and firmware does not change its
         // function pointers while they are copied.
-        select(unsafe { &*self.raw() })
+        Ok(select(unsafe { &*self.raw() }))
     }
 
     /// Where the function is.
@@ -105,7 +108,7 @@ impl PciIo {
         let (mut segment, mut bus, mut device, mut function) = (0, 0, 0, 0);
         // SAFETY: the four outputs are live.
         unsafe {
-            self.call(|protocol| protocol.get_location)(
+            self.get(|protocol| protocol.get_location)?(
                 self.raw(),
                 &mut segment,
                 &mut bus,
@@ -167,10 +170,10 @@ impl PciIo {
         offset: u64,
         values: &mut [U],
     ) -> Result {
-        let read = self.call(|protocol| match space {
+        let read = self.get(|protocol| match space {
             Space::Memory => protocol.mem.read,
             Space::Io => protocol.io.read,
-        });
+        })?;
         // SAFETY: the buffer is valid for `len` values of the width U stands for.
         unsafe {
             read(
@@ -223,10 +226,10 @@ impl PciIo {
         offset: u64,
         values: &[U],
     ) -> Result {
-        let write = self.call(|protocol| match space {
+        let write = self.get(|protocol| match space {
             Space::Memory => protocol.mem.write,
             Space::Io => protocol.io.write,
-        });
+        })?;
         // SAFETY: the buffer is valid for `len` values of the width U stands for.
         unsafe {
             write(
@@ -275,10 +278,10 @@ impl PciIo {
         expected: U,
         timeout: Duration,
     ) -> Result<U> {
-        let poll = self.call(|protocol| match space {
+        let poll = self.get(|protocol| match space {
             Space::Memory => protocol.poll_mem,
             Space::Io => protocol.poll_io,
-        });
+        })?;
         let mut result = 0;
         // SAFETY: the output is live.
         unsafe {
@@ -309,7 +312,7 @@ impl PciIo {
     /// Whatever `Flush` returns.
     pub fn flush(&self) -> Result {
         // SAFETY: the call has no argument besides the interface.
-        unsafe { self.call(|protocol| protocol.flush)(self.raw()) }.to_result()
+        unsafe { self.get(|protocol| protocol.flush)?(self.raw()) }.to_result()
     }
 
     fn attribute_operation(
@@ -320,7 +323,7 @@ impl PciIo {
         let mut result = PciIoProtocolAttributes::empty();
         // SAFETY: the output is live. The operations that ignore it accept a pointer as well.
         unsafe {
-            self.call(|protocol| protocol.attributes)(
+            self.get(|protocol| protocol.attributes)?(
                 self.raw(),
                 operation,
                 attributes,
@@ -403,7 +406,7 @@ impl PciIo {
         let mut list = ptr::null_mut();
         // SAFETY: both outputs are live.
         unsafe {
-            self.call(|protocol| protocol.get_bar_attributes)(
+            self.get(|protocol| protocol.get_bar_attributes)?(
                 self.raw(),
                 number,
                 &mut supports,
@@ -491,7 +494,9 @@ impl PciIo {
     /// The expansion ROM the firmware read from the device.
     #[must_use]
     pub fn rom_image(&self) -> Option<&[u8]> {
-        let (image, size) = self.call(|protocol| (protocol.rom_image, protocol.rom_size));
+        let (image, size) = self
+            .get(|protocol| (protocol.rom_image, protocol.rom_size))
+            .ok()?;
         let size = usize::try_from(size).ok().filter(|size| *size != 0)?;
         let image = NonNull::new(image)?;
         // SAFETY: the firmware keeps a copy of the ROM of this size as long as the protocol.
@@ -543,7 +548,7 @@ impl PciIo {
         let mut mapping = ptr::null_mut();
         // SAFETY: the outputs are live, and the caller answers for the host memory.
         unsafe {
-            self.call(|protocol| protocol.map)(
+            self.get(|protocol| protocol.map)?(
                 self.raw(),
                 operation,
                 host.as_ptr().cast(),
@@ -592,7 +597,7 @@ impl PciIo {
         let mut host = ptr::null_mut();
         // SAFETY: the output is live. The allocation type is ignored but must be a valid one.
         unsafe {
-            self.call(|protocol| protocol.allocate_buffer)(
+            self.get(|protocol| protocol.allocate_buffer)?(
                 self.raw(),
                 AllocateType::ANY_PAGES,
                 MemoryType::BOOT_SERVICES_DATA,
@@ -647,7 +652,7 @@ fn read_config<U: RegisterUnit>(device: &PciIo, offset: u16) -> Result<U> {
     let mut value = U::default();
     // SAFETY: the buffer holds one value of the width U stands for.
     unsafe {
-        device.call(|protocol| protocol.pci.read)(
+        device.get(|protocol| protocol.pci.read)?(
             device.raw(),
             PciIoProtocolWidth(U::WIDTH),
             u32::from(offset),
@@ -663,7 +668,7 @@ fn write_config<U: RegisterUnit>(device: &PciIo, offset: u16, value: U) -> Resul
     check_offset(offset, size_of::<U>())?;
     // SAFETY: the buffer holds one value of the width U stands for.
     unsafe {
-        device.call(|protocol| protocol.pci.write)(
+        device.get(|protocol| protocol.pci.write)?(
             device.raw(),
             PciIoProtocolWidth(U::WIDTH),
             u32::from(offset),
@@ -768,7 +773,7 @@ impl DmaMapping<'_> {
 
     fn end(&self) -> Result {
         // SAFETY: the token comes from Map of the same device and is used once.
-        unsafe { self.device.call(|protocol| protocol.unmap)(self.device.raw(), self.mapping) }
+        unsafe { self.device.get(|protocol| protocol.unmap)?(self.device.raw(), self.mapping) }
             .to_result()
     }
 }
@@ -797,7 +802,10 @@ struct BufferMemory<'a> {
 
 impl Drop for BufferMemory<'_> {
     fn drop(&mut self) {
-        let free = self.device.call(|protocol| protocol.free_buffer);
+        // After ExitBootServices the operating system owns the memory.
+        let Ok(free) = self.device.get(|protocol| protocol.free_buffer) else {
+            return;
+        };
         // SAFETY: the pages come from AllocateBuffer of the same device and are freed once.
         let _ = unsafe { free(self.device.raw(), self.pages, self.host.as_ptr().cast()) };
     }
@@ -1087,6 +1095,26 @@ mod tests {
             let error = map(0).unwrap_err();
             assert_eq!(error.status(), Status::DEVICE_ERROR);
             assert_eq!(MAPPED.get(), 0);
+        });
+    }
+
+    #[test]
+    fn nothing_is_called_after_boot_services() {
+        with_device(&[], |device| {
+            MAP_LIMIT.set(usize::MAX);
+            let mut buffer = [0_u8; 16];
+            let host = NonNull::from(buffer.as_mut_slice());
+            // SAFETY: no device writes to the buffer.
+            let mapping = unsafe { device.map(DmaOperation::DeviceWrites, host) }.unwrap();
+            // SAFETY: with_device holds the firmware.
+            unsafe { mock::end_boot_services() };
+            // A call of unmap would lower the count.
+            drop(mapping);
+            assert_eq!(MAPPED.take(), 1);
+            // This function is null in the mock.
+            let error = device.read_u32(0).unwrap_err();
+            assert_eq!(error.status(), Status::UNSUPPORTED);
+            assert!(device.rom_image().is_none());
         });
     }
 }

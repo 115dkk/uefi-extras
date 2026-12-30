@@ -7,14 +7,51 @@
 
 use core::fmt;
 use core::mem::ManuallyDrop;
+use core::ops::Deref;
 use core::ptr::{self, NonNull};
 
 use bitflags::bitflags;
-use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol};
+use uefi::boot;
 use uefi::proto::ProtocolPointer;
 use uefi::{Guid, Handle, Result, Status, StatusExt};
 
 use crate::pool::PoolVec;
+
+/// A protocol that was opened without disturbing the driver that uses it.
+///
+/// It gives out only shared references, and there may be several for one interface. Nothing is
+/// closed when it is dropped, which `GET_PROTOCOL` does not ask for: `CloseProtocol` would end
+/// every other use of the interface by the same image, an exclusive one included.
+#[repr(transparent)]
+pub struct SharedProtocol<P: ?Sized> {
+    interface: NonNull<P>,
+}
+
+impl<P: ?Sized> SharedProtocol<P> {
+    /// The interface, for functions that take a pointer.
+    #[must_use]
+    pub const fn as_non_null(&self) -> NonNull<P> {
+        self.interface
+    }
+}
+
+impl<P: ?Sized> Deref for SharedProtocol<P> {
+    type Target = P;
+
+    fn deref(&self) -> &P {
+        // SAFETY: whoever called open_shared promised that the interface stays and is only shared.
+        unsafe { self.interface.as_ref() }
+    }
+}
+
+impl<P: ?Sized> fmt::Debug for SharedProtocol<P> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SharedProtocol")
+            .field("interface", &self.interface.cast::<()>())
+            .finish()
+    }
+}
 
 /// Opens a protocol without disturbing the driver that uses it (`GET_PROTOCOL`).
 ///
@@ -23,8 +60,11 @@ use crate::pool::PoolVec;
 ///
 /// # Safety
 ///
-/// The interface must stay installed while it is open. Nothing keeps its driver from removing it,
-/// for example when somebody disconnects the controller.
+/// While the result is in use
+///
+/// * the interface must stay installed. Nothing keeps its driver from removing it, for example when
+///   somebody disconnects the controller.
+/// * this program must not have a mutable reference to it, such as one from a `ScopedProtocol`.
 ///
 /// # Errors
 ///
@@ -32,20 +72,29 @@ use crate::pool::PoolVec;
 /// for a null interface, or `UNSUPPORTED` after `ExitBootServices`.
 pub unsafe fn open_shared<P: ProtocolPointer + ?Sized>(
     handle: Handle,
-) -> Result<ScopedProtocol<P>> {
-    crate::require_boot_services()?;
-    let parameters = OpenProtocolParams {
-        handle,
-        agent: boot::image_handle(),
-        controller: None,
-    };
-    // SAFETY: guaranteed by the caller.
-    let protocol =
-        unsafe { boot::open_protocol::<P>(parameters, OpenProtocolAttributes::GetProtocol) }?;
-    if protocol.get().is_none() {
+) -> Result<SharedProtocol<P>> {
+    const GET_PROTOCOL: u32 = OpenAttributes::GET_PROTOCOL.bits();
+    let services = crate::require_boot_services()?;
+    let mut interface = ptr::null_mut();
+    // SAFETY: boot services are active, and the output is live.
+    unsafe {
+        (services.open_protocol)(
+            handle.as_ptr(),
+            &P::GUID,
+            &mut interface,
+            boot::image_handle().as_ptr(),
+            ptr::null_mut(),
+            GET_PROTOCOL,
+        )
+    }
+    .to_result()?;
+    if interface.is_null() {
         return Err(Status::DEVICE_ERROR.into());
     }
-    Ok(protocol)
+    // SAFETY: the firmware returned the interface for the GUID of P.
+    let interface = unsafe { P::mut_ptr_from_ffi(interface) };
+    let interface = NonNull::new(interface).ok_or(Status::DEVICE_ERROR)?;
+    Ok(SharedProtocol { interface })
 }
 
 bitflags! {
@@ -216,6 +265,18 @@ mod tests {
 
     use super::*;
     use crate::mock::{self, FakeProtocol};
+
+    #[test]
+    fn a_protocol_can_be_shared_more_than_once() {
+        let firmware = mock::boot();
+        let handle = firmware.install(FakeProtocol::adding(3));
+        // SAFETY: the interface stays, and there is no mutable reference to it.
+        let first = unsafe { open_shared::<FakeProtocol>(handle) }.unwrap();
+        // SAFETY: as above.
+        let second = unsafe { open_shared::<FakeProtocol>(handle) }.unwrap();
+        assert_eq!(first.as_non_null(), second.as_non_null());
+        assert_eq!((first.addend, second.addend), (3, 3));
+    }
 
     #[test]
     fn users_come_back_as_a_list_the_caller_owns() {

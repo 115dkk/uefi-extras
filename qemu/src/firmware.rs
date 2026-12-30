@@ -372,7 +372,7 @@ fn host_bridge() -> Result {
     assert!(host_bridge::is_enumeration_complete()?);
     let handle = boot::get_handle_for_protocol::<HostBridgeResourceAllocation>()?;
     let root = {
-        let mut bridge = boot::open_protocol_exclusive::<HostBridgeResourceAllocation>(handle)?;
+        let bridge = boot::open_protocol_exclusive::<HostBridgeResourceAllocation>(handle)?;
         let root = bridge.root_bridges().next().expect("a root bridge");
         bridge.allocation_attributes(root)?;
         assert!(bridge.allocation_attributes(handle).is_err());
@@ -383,10 +383,9 @@ fn host_bridge() -> Result {
     let count = unsafe {
         host_bridge::on_controller(|controller| {
             assert_eq!(controller.status, Status::SUCCESS);
-            let mut root = controller.open_root_bridge().unwrap();
-            let address = PciAddress::from_root_bridge(0, controller.address).unwrap();
-            let root = RootBridgeConfig::new(&mut root);
-            let identity = root.function(address).read_u32(0).unwrap();
+            let config = controller.config().unwrap();
+            assert_eq!(config.address(), PciAddress::new(0, 0, 0, 0).unwrap());
+            let identity = config.read_u32(0).unwrap();
             HEARD
                 .with(|heard| heard.push((controller.phase, identity)))
                 .unwrap()
@@ -408,11 +407,12 @@ fn host_bridge() -> Result {
         let status = unsafe { announce(bridge, root.as_ptr(), address, phase) };
         assert_eq!(status, Status::SUCCESS);
     }
-    let identity = {
-        // SAFETY: the host bridge driver stays loaded.
-        let mut root = unsafe { open_shared::<PciRootBridgeIo>(root) }?;
-        root.pci().read_one::<u32>(address)?
-    };
+    // SAFETY: the host bridge driver stays loaded, and nobody has a mutable reference.
+    let root = unsafe { open_shared::<PciRootBridgeIo>(root) }?;
+    let function = PciAddress::new(0, 0, 0, 0).unwrap();
+    let identity = RootBridgeConfig::shared(&root)
+        .function(function)
+        .read_u32(0)?;
     let heard = HEARD.with(|heard| PoolVec::from_slice(heard)).unwrap()?;
     assert_eq!(
         heard.as_slice(),

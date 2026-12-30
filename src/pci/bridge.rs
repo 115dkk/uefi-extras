@@ -76,11 +76,13 @@ pub struct BridgeWindows {
     pub secondary: u8,
     /// The highest bus behind the bridge.
     pub subordinate: u8,
-    /// Forwarded I/O ports.
+    /// Forwarded I/O ports. `None` also when the register reads zero, as it does in a bridge
+    /// without such a window.
     pub io: Option<Window>,
     /// Forwarded non-prefetchable memory, always below 4 GiB.
     pub memory: Option<Window>,
-    /// Forwarded prefetchable memory.
+    /// Forwarded prefetchable memory. `None` also when the register reads zero, as it does in a
+    /// bridge without such a window.
     pub prefetchable: Option<Window>,
     /// Whether the prefetchable window has 64-bit addresses.
     pub prefetchable_wide: bool,
@@ -105,7 +107,7 @@ pub fn read_bridge(config: &(impl ConfigSpace + ?Sized)) -> Result<BridgeWindows
         (1, 1) => config.read_u32(IO_WINDOW_UPPER)?,
         _ => return Err(Status::DEVICE_ERROR.into()),
     };
-    let io = Window {
+    let io_window = Window {
         base: (io_base & 0xf0) << 8 | u64::from(io_upper as u16) << 16,
         limit: (io_limit & 0xf0) << 8 | 0xfff | u64::from(io_upper >> 16) << 16,
     };
@@ -120,9 +122,9 @@ pub fn read_bridge(config: &(impl ConfigSpace + ?Sized)) -> Result<BridgeWindows
         primary: buses as u8,
         secondary: (buses >> 8) as u8,
         subordinate: (buses >> 16) as u8,
-        io: io.if_open(),
+        io: io_window.if_open().filter(|_| io != 0),
         memory: decode(memory).if_open(),
-        prefetchable: window.if_open(),
+        prefetchable: window.if_open().filter(|_| prefetchable != 0),
         prefetchable_wide,
     })
 }
@@ -156,8 +158,8 @@ pub fn set_memory_window(config: &(impl ConfigSpace + ?Sized), window: Option<Wi
 ///
 /// # Errors
 ///
-/// As [`set_memory_window`], except that only a bridge with a 32-bit window requires it to end
-/// below 4 GiB, which is `UNSUPPORTED` otherwise.
+/// As [`set_memory_window`], except that the window may lie above 4 GiB. `UNSUPPORTED` when the
+/// bridge has only a 32-bit window and this one ends above 4 GiB, or when it has none at all.
 pub fn set_prefetchable_window(
     config: &(impl ConfigSpace + ?Sized),
     window: Option<Window>,
@@ -176,7 +178,14 @@ pub fn set_prefetchable_window(
         if limit_upper != 0 {
             return Err(Status::UNSUPPORTED.into());
         }
-        return config.write_u32(PREFETCHABLE_WINDOW, value);
+        config.write_u32(PREFETCHABLE_WINDOW, value)?;
+        // A bridge without the window keeps the register at zero.
+        let kept = config.read_u32(PREFETCHABLE_WINDOW)? & 0xfff0_fff0;
+        return if kept == value || kept == 0 && window.is_none() {
+            Ok(())
+        } else {
+            Err(Status::UNSUPPORTED.into())
+        };
     }
     // Base above limit closes the window while the halves do not belong together.
     config.write_u32(PREFETCHABLE_WINDOW, CLOSED)?;
@@ -306,6 +315,45 @@ mod tests {
         assert_eq!(error.status(), Status::UNSUPPORTED);
         set_prefetchable_window(config, low).unwrap();
         assert_eq!(read_bridge(config).unwrap().prefetchable, low);
+    }
+
+    /// A bridge whose registers cannot be written, like those of windows it does not have.
+    struct ReadOnly<'a>(&'a [Cell<u8>]);
+
+    impl ConfigSpace for ReadOnly<'_> {
+        fn read_u8(&self, offset: u16) -> Result<u8> {
+            self.0.read_u8(offset)
+        }
+        fn read_u16(&self, offset: u16) -> Result<u16> {
+            self.0.read_u16(offset)
+        }
+        fn read_u32(&self, offset: u16) -> Result<u32> {
+            self.0.read_u32(offset)
+        }
+        fn write_u8(&self, _offset: u16, _value: u8) -> Result {
+            unreachable!()
+        }
+        fn write_u16(&self, _offset: u16, _value: u16) -> Result {
+            unreachable!()
+        }
+        fn write_u32(&self, _offset: u16, _value: u32) -> Result {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn windows_a_bridge_lacks_are_not_open() {
+        let mut bytes = bridge();
+        bytes[0x1c..0x1e].fill(0);
+        bytes[0x24..0x34].fill(0);
+        let config = ReadOnly(image(&mut bytes));
+        let windows = read_bridge(&config).unwrap();
+        assert_eq!((windows.io, windows.prefetchable), (None, None));
+        assert!(windows.memory.is_some());
+        let window = Window::covering(0xd000_0000, 1 << 28);
+        let error = set_prefetchable_window(&config, window).unwrap_err();
+        assert_eq!(error.status(), Status::UNSUPPORTED);
+        set_prefetchable_window(&config, None).unwrap();
     }
 
     /// Records the window after every write.

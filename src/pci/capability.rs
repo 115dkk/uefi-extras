@@ -89,7 +89,15 @@ pub fn extended_capabilities<C: ConfigSpace + ?Sized>(
         let step = (|| {
             left = left.checked_sub(1).ok_or(Status::DEVICE_ERROR)?;
             let header = match config.read_u32(offset) {
-                Err(error) if offset == FIRST_EXTENDED && error.status() == Status::UNSUPPORTED => {
+                // PCI I/O answers UNSUPPORTED for a conventional function, and a root bridge without
+                // extended configuration space INVALID_PARAMETER.
+                Err(error)
+                    if offset == FIRST_EXTENDED
+                        && matches!(
+                            error.status(),
+                            Status::UNSUPPORTED | Status::INVALID_PARAMETER
+                        ) =>
+                {
                     return Ok(None);
                 }
                 header => header?,

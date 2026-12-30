@@ -380,8 +380,11 @@ fn number(name: &CStr16) -> Result<Option<u16>> {
     match runtime::get_variable(name, &VENDOR, &mut value) {
         Ok((&mut [low, high], _)) => Ok(Some(u16::from_le_bytes([low, high]))),
         Err(error) if error.status() == Status::NOT_FOUND => Ok(None),
-        Ok(_) => Err(Status::DEVICE_ERROR.into()),
-        Err(error) => Err(error.to_err_without_payload()),
+        Err(error) if error.status() != Status::BUFFER_TOO_SMALL => {
+            Err(error.to_err_without_payload())
+        }
+        // Shorter or longer than a number.
+        _ => Err(Status::DEVICE_ERROR.into()),
     }
 }
 
@@ -574,7 +577,9 @@ mod tests {
         assert_eq!(next().unwrap(), None);
         firmware.set_variable("BootCurrent", VENDOR, &[7, 0]);
         assert_eq!(current().unwrap(), Some(7));
-        firmware.set_variable("BootCurrent", VENDOR, &[7]);
-        assert_eq!(current().unwrap_err().status(), Status::DEVICE_ERROR);
+        for wrong in [&[7][..], &[7, 0, 0]] {
+            firmware.set_variable("BootCurrent", VENDOR, wrong);
+            assert_eq!(current().unwrap_err().status(), Status::DEVICE_ERROR);
+        }
     }
 }

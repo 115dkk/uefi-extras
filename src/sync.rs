@@ -239,7 +239,7 @@ impl<T: ?Sized> fmt::Debug for TplCell<T> {
 /// `Handle`, `Event` and `ScopedProtocol` are not `Send`, so a `static` cell cannot hold them. In
 /// UEFI everything except a procedure started through the MP services protocol runs on the
 /// bootstrap processor, which is what makes the promise of [`new`](Self::new) easy to keep.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 #[repr(transparent)]
 pub struct BspOnly<T>(T);
 

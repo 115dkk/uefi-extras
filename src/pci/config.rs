@@ -1,11 +1,15 @@
 use core::cell::Cell;
 use core::fmt;
+use core::marker::PhantomData;
+use core::ptr::{self, NonNull};
 
-use uefi::proto::pci::PciIoAddress;
-use uefi::proto::pci::root_bridge::{PciConfigurationSpace, PciIoAccess, PciRootBridgeIo};
-use uefi::{Result, Status};
+use uefi::proto::pci::root_bridge::PciRootBridgeIo;
+use uefi::{Result, Status, StatusExt};
+use uefi_raw::protocol::pci::root_bridge::{PciRootBridgeIoProtocol, PciRootBridgeIoProtocolWidth};
 
 use super::PciAddress;
+use crate::ConfigUnit;
+use crate::controller::SharedProtocol;
 
 /// Offsets of the registers every function has.
 pub mod register {
@@ -169,39 +173,70 @@ fn store<const N: usize>(image: &[Cell<u8>], offset: u16, bytes: [u8; N]) -> Res
 ///
 /// Useful before the PCI bus driver has installed [`PciIo`](super::PciIo), for example in a hook
 /// of the [host bridge protocol](crate::host_bridge).
+#[derive(Clone, Copy)]
 pub struct RootBridgeConfig<'a> {
-    access: PciIoAccess<'a, PciConfigurationSpace>,
+    interface: NonNull<PciRootBridgeIoProtocol>,
+    borrowed: PhantomData<&'a PciRootBridgeIo>,
 }
 
 impl<'a> RootBridgeConfig<'a> {
     /// Uses the configuration access of a root bridge.
     #[must_use]
-    pub const fn new(root: &'a mut PciRootBridgeIo) -> Self {
-        Self { access: root.pci() }
+    pub fn new(root: &'a mut PciRootBridgeIo) -> Self {
+        // SAFETY: the borrow keeps the interface alive for 'a.
+        unsafe { Self::from_raw(NonNull::from(root)) }
+    }
+
+    /// Uses the configuration access of a root bridge that others use too.
+    #[must_use]
+    pub const fn shared(root: &'a SharedProtocol<PciRootBridgeIo>) -> Self {
+        // SAFETY: open_shared promises that the interface outlives the borrow.
+        unsafe { Self::from_raw(root.as_non_null()) }
+    }
+
+    /// # Safety
+    ///
+    /// The interface must stay installed for `'a`.
+    pub(crate) const unsafe fn from_raw(root: NonNull<PciRootBridgeIo>) -> Self {
+        Self {
+            // PciRootBridgeIo is a transparent wrapper of the raw protocol.
+            interface: root.cast(),
+            borrowed: PhantomData,
+        }
+    }
+
+    /// The segment group of the root bridge.
+    #[must_use]
+    pub const fn segment(&self) -> u32 {
+        // SAFETY: the interface is live.
+        unsafe { (*self.interface.as_ptr()).segment_number }
     }
 
     /// One function. The segment of the address is that of the root bridge, whatever it says.
     #[must_use]
-    pub const fn function(&self, address: PciAddress) -> RootBridgeFunction<'_> {
+    pub const fn function(&self, address: PciAddress) -> RootBridgeFunction<'a> {
         RootBridgeFunction {
-            access: &self.access,
+            root: *self,
             address,
         }
     }
 }
 
+const _: () = assert!(size_of::<PciRootBridgeIo>() == size_of::<PciRootBridgeIoProtocol>());
+
 impl fmt::Debug for RootBridgeConfig<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("RootBridgeConfig")
-            .finish_non_exhaustive()
+            .field("interface", &self.interface)
+            .finish()
     }
 }
 
 /// The configuration space of one function, reached through its root bridge.
 #[derive(Clone, Copy)]
 pub struct RootBridgeFunction<'a> {
-    access: &'a PciIoAccess<'a, PciConfigurationSpace>,
+    root: RootBridgeConfig<'a>,
     address: PciAddress,
 }
 
@@ -212,34 +247,64 @@ impl RootBridgeFunction<'_> {
         self.address
     }
 
-    fn register(&self, offset: u16, width: usize) -> Result<PciIoAddress> {
-        check_offset(offset, width)?;
-        let function = self.address.root_bridge_address();
-        Ok(match u8::try_from(offset) {
-            Ok(offset) => function.with_register(offset),
-            Err(_) => function.with_extended_register(u32::from(offset)),
-        })
+    fn read<U: ConfigUnit>(&self, offset: u16) -> Result<U> {
+        crate::require_boot_services()?;
+        check_offset(offset, size_of::<U>())?;
+        let interface = self.root.interface.as_ptr();
+        let mut value = U::default();
+        // SAFETY: the interface is live.
+        let read = unsafe { (*interface).pci.read };
+        // SAFETY: the buffer holds one value of the width U stands for.
+        unsafe {
+            read(
+                interface,
+                PciRootBridgeIoProtocolWidth(U::WIDTH),
+                self.address.register(offset),
+                1,
+                ptr::from_mut(&mut value).cast(),
+            )
+        }
+        .to_result_with_val(|| value)
+    }
+
+    fn write<U: ConfigUnit>(&self, offset: u16, value: U) -> Result {
+        crate::require_boot_services()?;
+        check_offset(offset, size_of::<U>())?;
+        let interface = self.root.interface.as_ptr();
+        // SAFETY: the interface is live.
+        let write = unsafe { (*interface).pci.write };
+        // SAFETY: the buffer holds one value of the width U stands for.
+        unsafe {
+            write(
+                interface,
+                PciRootBridgeIoProtocolWidth(U::WIDTH),
+                self.address.register(offset),
+                1,
+                ptr::from_ref(&value).cast(),
+            )
+        }
+        .to_result()
     }
 }
 
 impl ConfigSpace for RootBridgeFunction<'_> {
     fn read_u8(&self, offset: u16) -> Result<u8> {
-        self.access.read_one(self.register(offset, 1)?)
+        self.read(offset)
     }
     fn read_u16(&self, offset: u16) -> Result<u16> {
-        self.access.read_one(self.register(offset, 2)?)
+        self.read(offset)
     }
     fn read_u32(&self, offset: u16) -> Result<u32> {
-        self.access.read_one(self.register(offset, 4)?)
+        self.read(offset)
     }
     fn write_u8(&self, offset: u16, value: u8) -> Result {
-        self.access.write_one(self.register(offset, 1)?, value)
+        self.write(offset, value)
     }
     fn write_u16(&self, offset: u16, value: u16) -> Result {
-        self.access.write_one(self.register(offset, 2)?, value)
+        self.write(offset, value)
     }
     fn write_u32(&self, offset: u16, value: u32) -> Result {
-        self.access.write_one(self.register(offset, 4)?, value)
+        self.write(offset, value)
     }
 }
 
@@ -250,6 +315,7 @@ impl fmt::Debug for RootBridgeFunction<'_> {
 }
 
 /// The layout of the header after its first 16 bytes.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum HeaderKind {
     /// Type 0: an endpoint with up to six BARs.
@@ -358,20 +424,30 @@ impl<const N: usize> SavedRegisters<N> {
     /// Writes the values back in the order [`capture`](Self::capture) was given. A failure does
     /// not stop the others from being restored.
     ///
-    /// When the command register is among them, the upper half that goes back with it is the
-    /// status register, whose set bits clear themselves when written. They are left out.
+    /// The status registers share their 32 bits with the command register, and in a bridge with the
+    /// I/O window. Their set bits clear when they are written, so they are left out.
     ///
     /// # Errors
     ///
     /// The first failure.
     pub fn restore(&self, config: &(impl ConfigSpace + ?Sized)) -> Result {
+        const BRIDGE_IO_WINDOW: u16 = 0x1c;
         let mut result = Ok(());
         for (offset, value) in self.registers {
-            let written = if offset == register::COMMAND {
-                config.write_u16(offset, value as u16)
-            } else {
-                config.write_u32(offset, value)
+            let has_status = match offset {
+                register::COMMAND => Ok(true),
+                BRIDGE_IO_WINDOW => config
+                    .read_u8(register::HEADER_TYPE)
+                    .map(|header_type| header_type & 0x7f == 1),
+                _ => Ok(false),
             };
+            let written = has_status.and_then(|has_status| {
+                if has_status {
+                    config.write_u16(offset, value as u16)
+                } else {
+                    config.write_u32(offset, value)
+                }
+            });
             result = result.and(written);
         }
         result
@@ -440,5 +516,15 @@ pub(crate) mod tests {
         saved.restore(config).unwrap();
         assert_eq!(config.read_u32(0x04).unwrap(), 7);
         assert_eq!(config.read_u32(0x20).unwrap(), 0x40);
+
+        // In a bridge 0x1c is the I/O window with a status register, elsewhere a BAR.
+        for (header_type, restored) in [(1, 0xffff_f1e1), (0x81, 0xffff_f1e1), (0, 0x2280_f1e1)] {
+            config.write_u8(0x0e, header_type).unwrap();
+            config.write_u32(0x1c, 0x2280_f1e1).unwrap();
+            let saved = SavedRegisters::capture(config, [0x1c]).unwrap();
+            config.write_u32(0x1c, 0xffff_ffff).unwrap();
+            saved.restore(config).unwrap();
+            assert_eq!(config.read_u32(0x1c).unwrap(), restored);
+        }
     }
 }

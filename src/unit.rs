@@ -35,6 +35,13 @@ macro_rules! register_unit {
 
 register_unit!(u8 = 0, u16 = 1, u32 = 2, u64 = 3);
 
+/// A width of configuration space registers: `u8`, `u16` or `u32`.
+pub trait ConfigUnit: RegisterUnit {}
+
+impl ConfigUnit for u8 {}
+impl ConfigUnit for u16 {}
+impl ConfigUnit for u32 {}
+
 const _: () = {
     use uefi_raw::protocol::pci::io::PciIoProtocolWidth as Width;
     assert!(u8::WIDTH == Width::UINT8.0 && u8::FIFO == Width::FIFO_UINT8.0);

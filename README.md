@@ -76,12 +76,13 @@ fn run() -> uefi::Result {
 Things that are easy to get wrong by hand:
 
 * EDK II numbers BARs, not registers, so after a 64-bit BAR the number in `Mem.Read` is not the
-  register. `PciIo::bar_region` finds the right one on any firmware.
+  register. `PciIo::bar_region` finds the right one under either numbering.
 * `GetBarAttributes` may answer with DWORD or WORD descriptors. `uefi` panics on them for a root
   bridge, and hand-written readers usually expect only QWORD.
 * A capability list can loop, and some chipsets repeat the first 256 bytes of a conventional PCI
   function where extended capabilities would be.
-* An event may be closed from inside its own callback. The closure is freed after it returned.
+* An event may be closed from inside its own callback. The closure is freed after it returned, and
+  a protocol registration that ended with the event is not used again.
 * A guard for the task priority level that is dropped out of order leaves the machine at a wrong
   level. The functions here take closures, which cannot be nested wrongly.
 * The S3 boot script takes C variable arguments that differ per operation, and encodes configuration

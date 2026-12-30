@@ -32,11 +32,12 @@ struct Context<C> {
 }
 
 trait Callback {
-    fn call(&mut self, event: &Event);
+    /// `state` stops being `RUNNING` when the event is closed meanwhile.
+    fn call(&mut self, event: &Event, state: &AtomicU8);
 }
 
 impl<F: FnMut(&Event)> Callback for F {
-    fn call(&mut self, event: &Event) {
+    fn call(&mut self, event: &Event, _state: &AtomicU8) {
         self(event);
     }
 }
@@ -79,9 +80,12 @@ impl<F: FnMut(&Event) + 'static> NotifyEvent<F> {
     ///
     /// # Safety
     ///
-    /// The image must stay in memory while the event is open. Drop the event before an application
-    /// returns or exits, which includes one kept in a `static`, or build the image as a driver
-    /// that stays resident. The same holds for a driver that can be unloaded.
+    /// * The image must stay in memory while the event is open. Drop the event before an
+    ///   application returns or exits, which includes one kept in a `static`, or build the image as
+    ///   a driver that stays resident. The same holds for a driver that can be unloaded.
+    /// * A callback that runs above `level` must not drop the event. It may have interrupted the
+    ///   firmware between taking the event from its queue and calling the closure. The closure
+    ///   itself may drop the event.
     ///
     /// # Errors
     ///
@@ -209,8 +213,8 @@ impl<F> Drop for NotifyEvent<F> {
             // The firmware may still call back, so the context has to stay.
             return;
         }
-        // CloseEvent also removed a queued notification. What can still use the context is a
-        // callback that is running now, because it dropped the event or was interrupted by who did.
+        // CloseEvent also removed a queued notification. What can still use the context is the
+        // callback, when it dropped the event itself.
         // SAFETY: the context is freed below or by that callback, not before.
         let state = unsafe { &self.context.as_ref().state };
         if state
@@ -251,7 +255,7 @@ unsafe extern "efiapi" fn notify<C: Callback>(event: Event, context: Option<NonN
     // SAFETY: as above.
     let callback = unsafe { context.as_ref().callback.get() };
     // SAFETY: the RUNNING state admits only this call.
-    unsafe { (*callback).call(&event) };
+    unsafe { (*callback).call(&event, state) };
     if state
         .compare_exchange(RUNNING, IDLE, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
@@ -293,13 +297,17 @@ struct Watcher<F> {
 }
 
 impl<F: FnMut(Handle)> Callback for Watcher<F> {
-    fn call(&mut self, _event: &Event) {
+    fn call(&mut self, _event: &Event, state: &AtomicU8) {
         let Some(registration) = self.registration else {
             return;
         };
-        // Each search yields one handle the registration has not yielded before.
-        let mut slot = [MaybeUninit::uninit()];
-        while let Ok(&[handle]) = boot::locate_handle(registration, &mut slot) {
+        // The registration ends with the event, which the callback may drop.
+        while state.load(Ordering::Acquire) == RUNNING {
+            // Each search yields one handle the registration has not yielded before.
+            let mut slot = [MaybeUninit::uninit()];
+            let Ok(&[handle]) = boot::locate_handle(registration, &mut slot) else {
+                break;
+            };
             (self.callback)(handle);
         }
     }
@@ -460,6 +468,31 @@ mod tests {
         // SAFETY: test code stays in memory.
         let event = unsafe { NotifyEvent::on_group(group, NotifyTpl::Notify, |_| ()) };
         assert_eq!(event.unwrap_err().status(), Status::INVALID_PARAMETER);
+    }
+
+    #[test]
+    fn a_watch_can_be_dropped_when_it_has_seen_enough() {
+        type Watch = ProtocolWatch<FakeProtocol, Box<dyn FnMut(Handle)>>;
+        let firmware = mock::boot();
+        let slot: Rc<RefCell<Option<Watch>>> = Rc::default();
+        let own = Rc::clone(&slot);
+        let count = Rc::new(Cell::new(0));
+        let seen = Rc::clone(&count);
+        let callback: Box<dyn FnMut(Handle)> = Box::new(move |_| {
+            seen.set(seen.get() + 1);
+            drop(own.borrow_mut().take());
+        });
+        // SAFETY: test code stays in memory.
+        let watch = unsafe { Watch::new(NotifyTpl::Callback, callback) }.unwrap();
+        *slot.borrow_mut() = Some(watch);
+        tpl::with_raised(NotifyTpl::Callback, || {
+            firmware.install(FakeProtocol::default());
+            firmware.install(FakeProtocol::default());
+        })
+        .unwrap();
+        assert_eq!(count.get(), 1);
+        assert_eq!(firmware.open_events(), 0);
+        assert_eq!(firmware.live_allocations(), 0);
     }
 
     #[test]

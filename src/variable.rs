@@ -175,12 +175,14 @@ pub struct SecureBootState {
 /// Whatever `GetVariable` returns, or `DEVICE_ERROR` when a variable is not one byte long.
 pub fn secure_boot_state() -> Result<Option<SecureBootState>> {
     let flag = |name| {
-        let mut value = [0; 8];
+        let mut value = [0];
         match runtime::get_variable(name, &VariableVendor::GLOBAL_VARIABLE, &mut value) {
             Ok((&mut [value], _)) => Ok(Some(value == 1)),
             Err(error) if error.status() == Status::NOT_FOUND => Ok(None),
-            Ok(_) => Err(Status::DEVICE_ERROR.into()),
-            Err(error) => Err(error.to_err_without_payload()),
+            Err(error) if error.status() != Status::BUFFER_TOO_SMALL => {
+                Err(error.to_err_without_payload())
+            }
+            _ => Err(Status::DEVICE_ERROR.into()),
         }
     };
     let Some(enabled) = flag(cstr16!("SecureBoot"))? else {

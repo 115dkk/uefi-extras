@@ -29,7 +29,7 @@ pub mod variable;
 pub use uefi;
 /// The version of `uefi-raw` whose types appear in this crate's functions.
 pub use uefi_raw;
-pub use unit::RegisterUnit;
+pub use unit::{ConfigUnit, RegisterUnit};
 
 use core::time::Duration;
 

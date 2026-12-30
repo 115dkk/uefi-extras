@@ -8,8 +8,10 @@
 //!
 //! The driver has to run before the enumeration does, so it belongs into the firmware image.
 
+use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::fmt;
+use core::marker::PhantomPinned;
 use core::mem::offset_of;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, Ordering};
@@ -22,6 +24,7 @@ use uefi::{Guid, Handle, Result, Status, StatusExt, guid};
 
 use crate::controller::open_shared;
 use crate::hook::ProtocolHook;
+use crate::pci::{PciAddress, RootBridgeConfig, RootBridgeFunction};
 use crate::pool::PoolBox;
 use crate::sync::ExclusiveCell;
 
@@ -43,9 +46,11 @@ pub fn is_enumeration_complete() -> Result<bool> {
 }
 
 /// What the PCI bus driver is about to do (`EFI_PCI_CONTROLLER_RESOURCE_ALLOCATION_PHASE`).
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum ControllerPhase {
-    /// Enumerate the bus behind this bridge, whose bus numbers are already set.
+    /// Enumerate the bus behind this bridge, whose bus numbers are already set. EDK II announces
+    /// functions that are no bridge, too.
     BeforeChildBusEnumeration,
     /// Probe the BARs of this function.
     BeforeResourceCollection,
@@ -66,11 +71,21 @@ type PreprocessController = unsafe extern "efiapi" fn(
 #[repr(C)]
 #[unsafe_protocol("cf8034be-6768-4d8b-b739-7cce683a9fbe")]
 pub struct HostBridgeResourceAllocation {
+    /// In a cell and pinned, because [`on_controller`] changes it while others may refer to it.
+    functions: UnsafeCell<Functions>,
+    pinned: PhantomPinned,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Functions {
     notify_phase: *const c_void,
-    get_next_root_bridge:
-        unsafe extern "efiapi" fn(this: *mut Self, root_bridge: *mut uefi_raw::Handle) -> Status,
+    get_next_root_bridge: unsafe extern "efiapi" fn(
+        this: *mut HostBridgeResourceAllocation,
+        root_bridge: *mut uefi_raw::Handle,
+    ) -> Status,
     get_attributes: unsafe extern "efiapi" fn(
-        this: *mut Self,
+        this: *mut HostBridgeResourceAllocation,
         root_bridge: uefi_raw::Handle,
         attributes: *mut u64,
     ) -> Status,
@@ -94,12 +109,23 @@ pub struct AllocationAttributes {
 }
 
 impl HostBridgeResourceAllocation {
+    fn functions(&self) -> Result<Functions> {
+        crate::require_boot_services()?;
+        // SAFETY: the interface is live, and the functions are plain pointers.
+        Ok(unsafe { self.functions.get().read() })
+    }
+
+    const fn raw(&self) -> *mut Self {
+        self.functions.get().cast()
+    }
+
     /// The root bridges of this host bridge.
-    pub fn root_bridges(&mut self) -> impl Iterator<Item = Handle> {
+    pub fn root_bridges(&self) -> impl Iterator<Item = Handle> {
         let mut current = ptr::null_mut();
         core::iter::from_fn(move || {
+            let next = self.functions().ok()?.get_next_root_bridge;
             // SAFETY: the handle is live, and null or what the last call returned.
-            let status = unsafe { (self.get_next_root_bridge)(self, &mut current) };
+            let status = unsafe { next(self.raw(), &mut current) };
             if status != Status::SUCCESS {
                 return None;
             }
@@ -112,15 +138,18 @@ impl HostBridgeResourceAllocation {
     ///
     /// # Errors
     ///
-    /// Whatever `GetAllocAttributes` returns, `INVALID_PARAMETER` for a foreign handle.
-    pub fn allocation_attributes(&mut self, root_bridge: Handle) -> Result<AllocationAttributes> {
+    /// Whatever `GetAllocAttributes` returns, `INVALID_PARAMETER` for a foreign handle, or
+    /// `UNSUPPORTED` after `ExitBootServices`.
+    pub fn allocation_attributes(&self, root_bridge: Handle) -> Result<AllocationAttributes> {
+        let get = self.functions()?.get_attributes;
         let mut attributes = 0;
         // SAFETY: the output is live.
-        unsafe { (self.get_attributes)(self, root_bridge.as_ptr(), &mut attributes) }
-            .to_result_with_val(|| AllocationAttributes {
+        unsafe { get(self.raw(), root_bridge.as_ptr(), &mut attributes) }.to_result_with_val(|| {
+            AllocationAttributes {
                 combined_windows: attributes & 1 != 0,
                 memory_above_4g: attributes & 2 != 0,
-            })
+            }
+        })
     }
 }
 
@@ -142,29 +171,47 @@ pub struct Controller {
     pub address: PciIoAddress,
     /// What comes next.
     pub phase: ControllerPhase,
-    /// What the host bridge driver answered. After an error the PCI bus driver skips the function.
+    /// What the host bridge driver answered. By the specification the PCI bus driver skips the
+    /// function after an error, but that of EDK II does not.
     pub status: Status,
 }
 
 impl Controller {
-    /// Opens the root bridge, to reach the function with
-    /// [`RootBridgeConfig`](crate::pci::RootBridgeConfig). No PCI I/O protocol exists yet.
+    /// The configuration space of the function. No PCI I/O protocol exists yet.
     ///
     /// # Errors
     ///
-    /// Whatever `OpenProtocol` returns.
-    pub fn open_root_bridge(&self) -> Result<boot::ScopedProtocol<PciRootBridgeIo>> {
-        // SAFETY: the PCI bus driver uses the root bridge too, so its driver stays loaded.
-        unsafe { open_shared(self.root_bridge) }
+    /// Whatever `OpenProtocol` returns, `INVALID_PARAMETER` when the address is none of a
+    /// function, or `UNSUPPORTED` after `ExitBootServices`.
+    pub fn config(&self) -> Result<RootBridgeFunction<'_>> {
+        let root = self.root_bridge_config()?;
+        let address = u16::try_from(root.segment())
+            .ok()
+            .and_then(|segment| PciAddress::from_root_bridge(segment, self.address))
+            .ok_or(Status::INVALID_PARAMETER)?;
+        Ok(root.function(address))
+    }
+
+    /// The configuration space of everything under the root bridge.
+    ///
+    /// # Errors
+    ///
+    /// Whatever `OpenProtocol` returns, or `UNSUPPORTED` after `ExitBootServices`.
+    pub fn root_bridge_config(&self) -> Result<RootBridgeConfig<'_>> {
+        // SAFETY: the PCI bus driver uses the root bridge too, so its driver stays loaded, and only
+        // the pointer is used.
+        let root = unsafe { open_shared::<PciRootBridgeIo>(self.root_bridge) }?;
+        // SAFETY: as above.
+        Ok(unsafe { RootBridgeConfig::from_raw(root.as_non_null()) })
     }
 }
 
 // SAFETY: `preprocess_controller` is a function pointer of this type.
 static HOOK: ProtocolHook<HostBridgeResourceAllocation, PreprocessController> = unsafe {
-    ProtocolHook::at_offset(offset_of!(
-        HostBridgeResourceAllocation,
-        preprocess_controller
-    ))
+    ProtocolHook::at_offset(
+        offset_of!(HostBridgeResourceAllocation, functions)
+            + offset_of!(Functions, preprocess_controller),
+    )
 };
 
 static LISTENER: AtomicPtr<ExclusiveCell<Listener>> = AtomicPtr::new(ptr::null_mut());
@@ -185,7 +232,7 @@ struct Listener {
 ///
 /// ```no_run
 /// use uefi_extras::host_bridge::{self, ControllerPhase};
-/// use uefi_extras::pci::{BarSize, PciAddress, RootBridgeConfig, resizable_bars};
+/// use uefi_extras::pci::{BarSize, resizable_bars};
 ///
 /// # fn main() -> uefi::Result {
 /// // SAFETY: this image is a boot service driver and stays resident.
@@ -194,10 +241,7 @@ struct Listener {
 ///         if controller.phase != ControllerPhase::BeforeResourceCollection {
 ///             return;
 ///         }
-///         let Ok(mut root) = controller.open_root_bridge() else { return };
-///         let Some(address) = PciAddress::from_root_bridge(0, controller.address) else { return };
-///         let root = RootBridgeConfig::new(&mut root);
-///         let config = root.function(address);
+///         let Ok(config) = controller.config() else { return };
 ///         for bar in resizable_bars(&config).into_iter().flatten() {
 ///             let _ = bar.resize(&config, BarSize::from_bytes(1 << 30).unwrap());
 ///         }

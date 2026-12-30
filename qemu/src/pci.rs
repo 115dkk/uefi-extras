@@ -7,7 +7,7 @@ use core::time::Duration;
 use uefi::boot::{self, ScopedProtocol, SearchType};
 use uefi::proto::pci::root_bridge::PciRootBridgeIo;
 use uefi::{Handle, Identify, Result, Status};
-use uefi_extras::controller::{DetachedController, managing_drivers, open_shared};
+use uefi_extras::controller::{DetachedController, SharedProtocol, managing_drivers, open_shared};
 use uefi_extras::pci::{
     ConfigSpace, DmaOperation, HeaderKind, PciIo, PciIoProtocolAttributes as Attributes,
     RootBridgeConfig, Space, bars, capabilities, extended_capabilities, find_capability,
@@ -35,7 +35,7 @@ const EDU: u32 = 0x11e8_1234;
 const NVME: u32 = 0x01_08_02;
 
 /// Opens a device without disturbing its driver.
-fn open(handle: Handle) -> Result<ScopedProtocol<PciIo>> {
+fn open(handle: Handle) -> Result<SharedProtocol<PciIo>> {
     // SAFETY: nothing here stops the PCI bus driver.
     unsafe { open_shared(handle) }
 }
@@ -65,8 +65,9 @@ fn configuration() -> Result {
         let header = read_header(&*device)?.expect("a device that answers");
         let root = boot::get_handle_for_protocol::<PciRootBridgeIo>()?;
         // SAFETY: the host bridge driver stays loaded.
-        let mut root = unsafe { open_shared::<PciRootBridgeIo>(root) }?;
-        let root = RootBridgeConfig::new(&mut root);
+        let root = unsafe { open_shared::<PciRootBridgeIo>(root) }?;
+        let root = RootBridgeConfig::shared(&root);
+        assert_eq!(root.segment(), 0);
         let same = root.function(address);
         assert_eq!(read_header(&same)?, Some(header), "{address}");
         for capability in capabilities(&*device) {
