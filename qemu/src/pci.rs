@@ -9,11 +9,10 @@ use uefi::proto::pci::root_bridge::PciRootBridgeIo;
 use uefi::{Handle, Identify, Result, Status};
 use uefi_extras::controller::{DetachedController, managing_drivers, open_shared};
 use uefi_extras::pci::{
-    ConfigSpace, DmaOperation, HeaderKind, PciIo, RootBridgeConfig, Space, bars, capabilities,
-    extended_capabilities, find_capability, measure_bar, read_bridge, read_header, register,
-    resizable_bars,
+    ConfigSpace, DmaOperation, HeaderKind, PciIo, PciIoProtocolAttributes as Attributes,
+    RootBridgeConfig, Space, bars, capabilities, extended_capabilities, find_capability,
+    measure_bar, read_bridge, read_header, register, resizable_bars,
 };
-use uefi_raw::protocol::pci::io::PciIoProtocolAttributes as Attributes;
 
 use crate::firmware::Test;
 use crate::report::Report;

@@ -294,7 +294,12 @@ impl PciIo {
             )
         }
         .to_result()?;
-        Ok(U::truncate(result))
+        // EDK II reports success after the first read when there is no time to wait.
+        if result & mask.widen() == expected.widen() {
+            Ok(U::truncate(result))
+        } else {
+            Err(Status::TIMEOUT.into())
+        }
     }
 
     /// Waits until all posted writes have reached the device.
@@ -495,6 +500,9 @@ impl PciIo {
 
     /// Makes host memory reachable for the device.
     ///
+    /// The firmware copies memory the device cannot reach. Turn the `DUAL_ADDRESS_CYCLE` attribute
+    /// [on](Self::enable_attributes) for a device that can address more than 4 GiB.
+    ///
     /// The mapping may be shorter than `host`, see [`DmaMapping::len`]. The device then needs
     /// several transfers. With [`DmaOperation::DeviceWrites`] the data is only in `host` once the
     /// mapping has been [unmapped](DmaMapping::unmap).
@@ -560,8 +568,9 @@ impl PciIo {
     /// Allocates zeroed pages that the device and the processor use at the same time, for
     /// descriptor rings and the like, and maps them.
     ///
-    /// `attributes` may contain `MEMORY_WRITE_COMBINE`, `MEMORY_CACHED` and, for a device that can
-    /// reach memory above 4 GiB, `DUAL_ADDRESS_CYCLE`.
+    /// `attributes` may contain `MEMORY_WRITE_COMBINE` and `MEMORY_CACHED`. The buffer lies below
+    /// 4 GiB unless the `DUAL_ADDRESS_CYCLE` attribute of the device is [on](Self::enable_attributes),
+    /// which says that it can reach further.
     ///
     /// # Safety
     ///
@@ -894,6 +903,27 @@ mod tests {
         static MAP_LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
     }
 
+    /// Reads 5 once and, like EDK II, calls that a success when there is no time to wait.
+    unsafe extern "efiapi" fn poll(
+        _this: *mut PciIoProtocol,
+        width: PciIoProtocolWidth,
+        _bar: u8,
+        _offset: u64,
+        mask: u64,
+        value: u64,
+        delay: u64,
+        result: *mut u64,
+    ) -> Status {
+        assert_eq!(width, PciIoProtocolWidth::UINT16);
+        // SAFETY: the caller passes a live output.
+        unsafe { result.write(5) };
+        if 5 & mask == value || delay == 0 {
+            Status::SUCCESS
+        } else {
+            Status::TIMEOUT
+        }
+    }
+
     unsafe extern "efiapi" fn get_bar_attributes(
         _this: *mut PciIoProtocol,
         number: u8,
@@ -950,6 +980,8 @@ mod tests {
         unsafe { (*raw).map = map };
         // SAFETY: as above.
         unsafe { (*raw).unmap = unmap };
+        // SAFETY: as above.
+        unsafe { (*raw).poll_mem = poll };
         // SAFETY: PciIo is transparent, and the protocol outlives the test.
         test(unsafe { &*raw.cast::<PciIo>() });
         assert_eq!(firmware.live_allocations(), 0);
@@ -1018,6 +1050,20 @@ mod tests {
         with_device(&[(0, fixed)], |device| {
             let error = device.bar_attributes(0).unwrap_err();
             assert_eq!(error.status(), Status::DEVICE_ERROR);
+        });
+    }
+
+    #[test]
+    fn polling_succeeds_only_with_the_expected_value() {
+        with_device(&[], |device| {
+            let poll = |mask, expected, timeout| {
+                device.poll::<u16>(Space::Memory, 0, 0, mask, expected, timeout)
+            };
+            for timeout in [Duration::ZERO, Duration::from_millis(1)] {
+                assert_eq!(poll(4, 4, timeout).unwrap(), 5);
+                let error = poll(2, 2, timeout).unwrap_err();
+                assert_eq!(error.status(), Status::TIMEOUT);
+            }
         });
     }
 

@@ -35,6 +35,9 @@ pub use io::{
 pub use rebar::{BarSize, BarSizes, ResizableBar, ResizableBars, resizable_bars};
 pub use resource::{AddressSpace, ResourceError, ResourceKind, parse_resources};
 
+/// The attributes of a [`PciIo`], such as `MEMORY` and `BUS_MASTER`.
+pub use uefi_raw::protocol::pci::io::PciIoProtocolAttributes;
+
 use core::fmt;
 use core::str::FromStr;
 

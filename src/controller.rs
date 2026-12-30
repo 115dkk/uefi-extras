@@ -131,6 +131,9 @@ pub fn managing_drivers(controller: Handle, protocol: &Guid) -> Result<PoolVec<H
 
 /// A controller whose drivers were disconnected. Dropping it connects them again.
 ///
+/// The firmware then looks for a driver as it does for a new device, so a controller that had none
+/// before may get one.
+///
 /// ```no_run
 /// use uefi_extras::controller::DetachedController;
 /// use uefi_extras::pci::PciIo;
@@ -184,6 +187,7 @@ impl DetachedController {
     }
 
     fn connect(&self) -> Result {
+        crate::require_boot_services()?;
         match boot::connect_controller(self.controller, &[], None, true) {
             Err(error) if error.status() == Status::NOT_FOUND => Ok(()),
             result => result,
@@ -193,9 +197,7 @@ impl DetachedController {
 
 impl Drop for DetachedController {
     fn drop(&mut self) {
-        if crate::require_boot_services().is_ok() {
-            let _ = self.connect();
-        }
+        let _ = self.connect();
     }
 }
 

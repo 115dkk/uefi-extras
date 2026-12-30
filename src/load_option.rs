@@ -216,6 +216,7 @@ impl<'a> LoadOption<'a> {
 }
 
 /// Which list an option belongs to.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum OptionKind {
     /// `Boot####`: operating systems and applications.
@@ -298,14 +299,26 @@ pub fn order(kind: OptionKind) -> Result<PoolVec<u16>> {
     }
 }
 
-/// Writes the order in which the firmware tries the options.
+/// Writes the order in which the firmware tries the options. An empty one deletes the variable,
+/// for a variable cannot be empty.
 ///
 /// # Errors
 ///
 /// Whatever `AllocatePool` or `SetVariable` returns.
 pub fn set_order(kind: OptionKind, order: &[u16]) -> Result {
+    if order.is_empty() {
+        return delete(kind.order_name());
+    }
     let bytes = PoolVec::try_from_iter(order.iter().flat_map(|number| number.to_le_bytes()))?;
     runtime::set_variable(kind.order_name(), &VENDOR, PERSISTENT, &bytes)
+}
+
+/// Deletes a variable that may not exist.
+fn delete(name: &CStr16) -> Result {
+    match runtime::delete_variable(name, &VENDOR) {
+        Err(error) if error.status() == Status::NOT_FOUND => Ok(()),
+        result => result,
+    }
 }
 
 /// Writes an option under a number that is not used yet, and returns the number. It is not in the
@@ -390,10 +403,7 @@ pub fn set_next(number: Option<u16>) -> Result {
     let name = cstr16!("BootNext");
     match number {
         Some(number) => runtime::set_variable(name, &VENDOR, PERSISTENT, &number.to_le_bytes()),
-        None => match runtime::delete_variable(name, &VENDOR) {
-            Err(error) if error.status() == Status::NOT_FOUND => Ok(()),
-            result => result,
-        },
+        None => delete(name),
     }
 }
 
@@ -540,6 +550,10 @@ mod tests {
         assert_eq!(read(OptionKind::Boot, 2).unwrap().as_slice(), bytes);
         assert_eq!(order(OptionKind::Boot).unwrap().as_slice(), [3, 0]);
 
+        for _ in 0..2 {
+            set_order(OptionKind::Boot, &[]).unwrap();
+            assert!(order(OptionKind::Boot).unwrap().is_empty());
+        }
         set_order(OptionKind::Boot, &[3, 2, 0]).unwrap();
         remove(OptionKind::Boot, 2).unwrap();
         assert_eq!(order(OptionKind::Boot).unwrap().as_slice(), [3, 0]);

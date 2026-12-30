@@ -2,7 +2,8 @@
 //!
 //! `uefi::runtime` has `get_variable_boxed` and `variable_keys`, which need the `alloc` feature,
 //! and `get_variable`, which leaves the size to the caller. These functions use pool memory, bound
-//! what the firmware can make them allocate, and stop when the firmware repeats itself.
+//! what the firmware can make them allocate, and stop when the firmware repeats itself. Pool memory
+//! ends with boot services, and so do they, except [`secure_boot_state`].
 
 use uefi::runtime::{self, VariableAttributes, VariableVendor};
 use uefi::{CStr16, Guid, Result, Status, cstr16};

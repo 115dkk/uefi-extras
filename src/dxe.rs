@@ -195,16 +195,20 @@ struct Table {
     set_memory_space_capabilities: RangeWith,
 }
 
-/// Copies a function pointer out of the table of a [`DxeServices`].
+/// Copies a function pointer out of the table of a [`DxeServices`], or returns when boot services
+/// have ended and the table with them.
 macro_rules! service {
-    ($services:expr, $name:ident) => {
+    ($services:expr, $name:ident) => {{
+        crate::require_boot_services()?;
         // SAFETY: `get` checked that the table is one and reaches up to its last member, which
         // is not asked for here.
         unsafe { (*$services.table.as_ptr()).$name }
-    };
+    }};
 }
 
 /// The DXE services table.
+///
+/// Every function returns `UNSUPPORTED` after `ExitBootServices`, besides the errors it names.
 ///
 /// ```no_run
 /// use uefi_extras::dxe::{DxeServices, GcdAllocate, GcdMemoryType};
@@ -398,6 +402,7 @@ impl DxeServices {
         length: u64,
         capabilities: MemoryAttribute,
     ) -> Result {
+        crate::require_boot_services()?;
         // SAFETY: get found a table with a header.
         let size = unsafe { (*self.table.as_ptr()).header.size } as usize;
         if size < size_of::<Table>() {
@@ -610,6 +615,7 @@ impl SpaceAllocation {
     }
 
     fn give_back(&self) -> Result {
+        crate::require_boot_services()?;
         // SAFETY: this range was allocated by the matching function and is freed once.
         unsafe { (self.free)(self.base, self.length) }.to_result()
     }
@@ -617,9 +623,7 @@ impl SpaceAllocation {
 
 impl Drop for SpaceAllocation {
     fn drop(&mut self) {
-        if crate::require_boot_services().is_ok() {
-            let _ = self.give_back();
-        }
+        let _ = self.give_back();
     }
 }
 
@@ -737,6 +741,27 @@ mod tests {
             assert_eq!(ALLOCATED.lock().unwrap().drain(..).count(), 1);
             let error = allocate(0, 3).unwrap_err();
             assert_eq!(error.status(), Status::INVALID_PARAMETER);
+        });
+    }
+
+    #[test]
+    fn the_table_is_not_used_after_boot_services() {
+        with_table(size_of::<Table>(), |firmware| {
+            let services = DxeServices::get().unwrap();
+            let range = services
+                .allocate_memory_space(
+                    GcdAllocate::At(0),
+                    GcdMemoryType::MEMORY_MAPPED_IO,
+                    1 << 20,
+                    1 << 20,
+                    None,
+                )
+                .unwrap();
+            firmware.exit_boot_services();
+            let error = services.memory_space_map().unwrap_err();
+            assert_eq!(error.status(), Status::UNSUPPORTED);
+            drop(range);
+            assert_eq!(ALLOCATED.lock().unwrap().drain(..).count(), 1);
         });
     }
 

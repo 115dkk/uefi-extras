@@ -81,8 +81,8 @@ impl S3SaveState {
     ///
     /// # Errors
     ///
-    /// Whatever the boot services return, `NOT_FOUND` on a platform without S3, `DEVICE_ERROR` for
-    /// an incomplete protocol, or `UNSUPPORTED` after `ExitBootServices`.
+    /// Whatever the boot services return, `NOT_FOUND` on a platform without S3, or `UNSUPPORTED`
+    /// after `ExitBootServices`.
     pub fn open() -> Result<boot::ScopedProtocol<Self>> {
         crate::require_boot_services()?;
         let handle = boot::get_handle_for_protocol::<Self>()?;

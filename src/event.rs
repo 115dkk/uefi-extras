@@ -179,8 +179,9 @@ impl<F> NotifyEvent<F> {
     ///
     /// # Errors
     ///
-    /// Whatever `SignalEvent` returns.
+    /// Whatever `SignalEvent` returns, or `UNSUPPORTED` after `ExitBootServices`.
     pub fn signal(&self) -> Result {
+        crate::require_boot_services()?;
         boot::signal_event(&self.event)
     }
 
@@ -188,8 +189,10 @@ impl<F> NotifyEvent<F> {
     ///
     /// # Errors
     ///
-    /// Whatever `SetTimer` returns, `INVALID_PARAMETER` for an event that is no timer.
+    /// Whatever `SetTimer` returns, `INVALID_PARAMETER` for an event that is no timer, or
+    /// `UNSUPPORTED` after `ExitBootServices`.
     pub fn set_timer(&self, trigger: TimerTrigger) -> Result {
+        crate::require_boot_services()?;
         boot::set_timer(&self.event, trigger)
     }
 }
