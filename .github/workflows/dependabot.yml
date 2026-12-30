@@ -17,8 +17,9 @@ jobs:
     steps:
       - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         id: metadata
-      # A new version of uefi changes the public types, so a person decides about the release.
-      - if: steps.metadata.outputs.dependency-group != 'uefi'
+      # A new version of uefi or uefi-raw changes the public types, so a person decides about the
+      # release.
+      - if: "!contains(steps.metadata.outputs.dependency-names, 'uefi')"
         run: gh pr merge --auto --squash "$PULL_REQUEST"
         env:
           PULL_REQUEST: ${{ github.event.pull_request.html_url }}

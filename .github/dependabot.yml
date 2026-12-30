@@ -6,15 +6,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # No groups: they fail when the root package is also the workspace root, see
+    # https://github.com/dependabot/dependabot-core/issues/17352.
     cooldown:
       default-days: 3
-    groups:
-      # They belong together, and a new version of either means a new version of this crate.
-      uefi:
-        patterns: ["uefi", "uefi-raw", "uefi-macros"]
-      others:
-        patterns: ["*"]
-        exclude-patterns: ["uefi", "uefi-raw", "uefi-macros"]
   - package-ecosystem: rust-toolchain
     directory: /
     schedule:
