@@ -101,7 +101,7 @@ jobs:
         with:
           key: ${{ matrix.arch }}-${{ matrix.profile }}
       - name: Install QEMU
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends qemu-system-x86 qemu-system-arm
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends qemu-system-${{ matrix.arch == 'x86_64' && 'x86' || 'arm' }}
       - run: cargo xtask qemu ${{ matrix.arch }} ${{ matrix.profile == 'release' && '--release' || '' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
