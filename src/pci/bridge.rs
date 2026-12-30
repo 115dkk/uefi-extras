@@ -68,6 +68,7 @@ impl Window {
 
 /// Bus numbers and windows of a PCI-to-PCI bridge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub struct BridgeWindows {
     /// The bus the bridge is on.
     pub primary: u8,

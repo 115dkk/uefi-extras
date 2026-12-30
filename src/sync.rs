@@ -162,6 +162,7 @@ pub struct TplCell<T: ?Sized> {
 
 /// Why a [`TplCell`] did not give access.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum TplCellError {
     /// The caller runs above the ceiling. Create the cell with a higher one.
     AboveCeiling,

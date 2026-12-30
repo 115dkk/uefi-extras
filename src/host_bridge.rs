@@ -85,6 +85,7 @@ const _: () = assert!(size_of::<HostBridgeResourceAllocation>() == size_of::<[us
 
 /// How a root bridge hands out memory addresses.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub struct AllocationAttributes {
     /// Prefetchable memory shares the window of non-prefetchable memory.
     pub combined_windows: bool,
@@ -133,6 +134,7 @@ impl fmt::Debug for HostBridgeResourceAllocation {
 
 /// One function that the PCI bus driver announced.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Controller {
     /// The root bridge above the function.
     pub root_bridge: Handle,

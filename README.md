@@ -25,7 +25,7 @@ It is independent of the `uefi` project.
 | find and reserve MMIO space (GCD) | the GUID of the table | [`dxe`] |
 | repeat register writes after S3 sleep | nothing | [`s3`] |
 | act on a PCI device before it gets its addresses | nothing | [`host_bridge`] |
-| read variables without `alloc` | a buffer whose size you guess | [`variable`] |
+| read variables of any size without `alloc` | `get_variable` into your own buffer | [`variable`] |
 | read and create `Boot####` options | nothing | [`load_option`] |
 
 ## Example

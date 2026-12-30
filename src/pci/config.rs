@@ -264,6 +264,7 @@ pub enum HeaderKind {
 
 /// Identity of a function.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub struct FunctionHeader {
     /// Vendor ID.
     pub vendor_id: u16,

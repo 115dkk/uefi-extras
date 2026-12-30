@@ -62,6 +62,7 @@ pub enum Space {
 
 /// What the firmware says about the BAR it gives a number.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct BarDescription {
     /// The attributes the BAR supports.
     pub supports: PciIoProtocolAttributes,
@@ -71,6 +72,7 @@ pub struct BarDescription {
 
 /// A BAR as the firmware numbers and describes it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub struct BarRegion {
     /// The number to pass to [`PciIo::read`] and the other functions that take a BAR.
     pub number: u8,

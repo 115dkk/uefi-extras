@@ -106,7 +106,7 @@ pub fn protocol_users(handle: Handle, protocol: &Guid) -> Result<PoolVec<Protoco
         Some(entries) => {
             // SAFETY: on success the firmware hands over a pool array of `count` entries, which
             // has the layout ProtocolUser declares and no invalid value.
-            Ok(unsafe { PoolVec::from_raw_parts(entries.cast(), count, count.max(1)) })
+            Ok(unsafe { PoolVec::adopt(entries.cast(), count) })
         }
         None if count == 0 => Ok(PoolVec::new()),
         None => Err(Status::DEVICE_ERROR.into()),
@@ -237,6 +237,19 @@ mod tests {
             [driver]
         );
         drop(users);
+        assert_eq!(firmware.live_allocations(), 0);
+        // An empty list has no room for an element, so it must not claim any.
+        let mut nobody = protocol_users(driver, &FakeProtocol::GUID).unwrap();
+        assert_eq!(nobody.capacity(), 0);
+        nobody
+            .push(ProtocolUser {
+                agent: None,
+                controller: None,
+                attributes: OpenAttributes::empty(),
+                open_count: 0,
+            })
+            .unwrap();
+        drop(nobody);
         assert_eq!(firmware.live_allocations(), 0);
         let missing = protocol_users(device, &uefi::guid!("00000000-0000-0000-0000-000000000001"));
         assert_eq!(missing.unwrap_err().status(), Status::NOT_FOUND);

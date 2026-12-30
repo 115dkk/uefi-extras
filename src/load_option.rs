@@ -41,6 +41,7 @@ bitflags! {
 
 /// The bytes are no load option.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum LoadOptionError {
     /// They end within the fixed header or the description.
     Truncated,

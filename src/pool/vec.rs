@@ -140,6 +140,25 @@ impl<T> PoolVec<T> {
         }
     }
 
+    /// Takes over an array of exactly `count` elements that the firmware allocated. An empty one is
+    /// freed at once, for its allocation has no room for an element.
+    ///
+    /// # Safety
+    ///
+    /// `pointer` must be the start of an `AllocatePool` allocation with `count` initialized
+    /// elements that nothing else owns, and `T` must have a size and an alignment of at most
+    /// [`POOL_ALIGNMENT`](crate::POOL_ALIGNMENT).
+    pub(crate) unsafe fn adopt(pointer: NonNull<T>, count: usize) -> Self {
+        const { assert!(size_of::<T>() != 0 && align_of::<T>() <= crate::POOL_ALIGNMENT) };
+        if count == 0 {
+            // SAFETY: the caller hands the allocation over.
+            unsafe { raw::free(pointer.cast(), align_of::<T>()) };
+            return Self::new();
+        }
+        // SAFETY: guaranteed by the caller.
+        unsafe { Self::from_raw_parts(pointer, count, count) }
+    }
+
     /// Gives up ownership and returns the pointer, length and capacity.
     ///
     /// When `T` has a size and an alignment of at most [`POOL_ALIGNMENT`](crate::POOL_ALIGNMENT)

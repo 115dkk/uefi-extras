@@ -57,6 +57,7 @@ impl AddressSpace {
 
 /// A descriptor list could not be read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum ResourceError {
     /// The bytes end before the End Tag, or a descriptor is shorter than its type requires.
     Truncated,

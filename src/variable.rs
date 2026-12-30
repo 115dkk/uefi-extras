@@ -158,6 +158,7 @@ impl VariableNames {
 
 /// The Secure Boot variables that say what the firmware enforces.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub struct SecureBootState {
     /// Whether the firmware checks images before it starts them (`SecureBoot`).
     pub enabled: bool,

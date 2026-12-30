@@ -536,7 +536,7 @@ unsafe fn space_map<T>(get: GetMap<T>) -> Result<PoolVec<T>> {
     unsafe { get(&mut count, &mut map) }.to_result()?;
     let map = NonNull::new(map).ok_or(Status::DEVICE_ERROR)?;
     // SAFETY: on success the firmware hands over a pool array of `count` descriptors.
-    Ok(unsafe { PoolVec::from_raw_parts(map, count, count.max(1)) })
+    Ok(unsafe { PoolVec::adopt(map, count) })
 }
 
 /// # Safety
