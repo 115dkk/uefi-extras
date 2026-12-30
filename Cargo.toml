@@ -41,8 +41,5 @@ missing_safety_doc = "deny"
 multiple_unsafe_ops_per_block = "warn"
 undocumented_unsafe_blocks = "deny"
 
-[profile.dev.package.uefi-extras-qemu]
-opt-level = 1
-
 [profile.release]
 lto = true
