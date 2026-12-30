@@ -15,7 +15,7 @@ uefi-raw = "0.18.0"
 
 [package]
 name = "uefi-extras"
-version = "0.1.0"
+version = "0.1.1"
 description = "What the `uefi` crate leaves raw: owned pool containers without a global allocator, reentrancy-safe statics, closure events, PCI I/O, GCD, the S3 boot script and protocol hooks."
 readme = "README.md"
 keywords = ["uefi", "efi", "firmware", "pci", "driver"]

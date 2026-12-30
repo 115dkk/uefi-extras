@@ -58,6 +58,11 @@ impl<P: ?Sized> fmt::Debug for SharedProtocol<P> {
 /// `uefi::boot::open_protocol_exclusive` is safe because it disconnects every driver first, and
 /// they stay disconnected. On a root bridge that stops PCI altogether, the console included.
 ///
+/// This suits protocols whose functions take `&self`, as all in this crate do. Many in the `uefi`
+/// crate take `&mut self`, such as `SimpleFileSystem::open_volume`, and have to be opened with
+/// `uefi::boot::open_protocol`. For a root bridge there is
+/// [`RootBridgeConfig::shared`](crate::pci::RootBridgeConfig::shared).
+///
 /// # Safety
 ///
 /// While the result is in use

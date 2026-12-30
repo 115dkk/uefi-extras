@@ -3,6 +3,11 @@
 This project follows [Semantic Versioning](https://semver.org). A release that needs a newer Rust is
 not a breaking change, one that needs a newer `uefi` is.
 
+## 0.1.1 - 2026-12-30
+
+- The documentation of `controller::open_shared` says which protocols it suits.
+- The first release that GitHub Actions publishes, without a stored token.
+
 ## 0.1.0 - 2026-12-30
 
 First release, for `uefi` 0.42.
